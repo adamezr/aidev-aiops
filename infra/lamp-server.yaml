@@ -243,7 +243,10 @@ Resources:
           Value: /
       Statistic: Maximum
       Period: 60
-      EvaluationPeriods: 1
+      # The agent's datapoints arrive 1 to 2 minutes late, so look at the last
+      # 3 minutes and fire if any one of them is over the threshold.
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 1
       Threshold: !Ref DiskAlarmThreshold
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
