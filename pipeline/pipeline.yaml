@@ -121,6 +121,35 @@ Resources:
               - Effect: Allow
                 Action: [ssm:GetParameter, ssm:GetParameters]
                 Resource: !Sub "arn:aws:ssm:${AWS::Region}::parameter/aws/service/*"
+              - Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:TagRole
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:PassRole
+                  - iam:CreateInstanceProfile
+                  - iam:DeleteInstanceProfile
+                  - iam:GetInstanceProfile
+                  - iam:AddRoleToInstanceProfile
+                  - iam:RemoveRoleFromInstanceProfile
+                Resource:
+                  - !Sub "arn:aws:iam::${AWS::AccountId}:role/${LampStackName}-*"
+                  - !Sub "arn:aws:iam::${AWS::AccountId}:instance-profile/${LampStackName}-*"
+              - Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:PutRetentionPolicy
+                  - logs:DescribeLogGroups
+                  - logs:TagResource
+                  - logs:ListTagsForResource
+                Resource: "*"
 
   PipelineRole:
     Type: AWS::IAM::Role
@@ -211,6 +240,7 @@ Resources:
                 StackName: !Ref LampStackName
                 TemplatePath: SourceCode::infra/lamp-server.yaml
                 RoleArn: !GetAtt DeployRole.Arn
+                Capabilities: CAPABILITY_IAM
                 ParameterOverrides: !Sub '{"KeyName": "${KeyName}"}'
               InputArtifacts: [{ Name: SourceCode }]
 

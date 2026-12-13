@@ -1,0 +1,76 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AIDev-AIOps demo attacker. A small instance in the default VPC that makes failed SSH logins
+  against the demo web server, like an internet brute-force bot. For the demo only, against a
+  server I own. Delete the stack when finished.
+
+Parameters:
+  TargetIp:
+    Description: Public IP of the demo web server (PublicIp output of the aidev-lamp stack)
+    Type: String
+  DurationMinutes:
+    Description: How long the attack runs after the instance starts
+    Type: Number
+    Default: 30
+  AmazonLinuxAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  AttackerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  AttackerProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref AttackerRole]
+
+  Attacker:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmazonLinuxAmi
+      InstanceType: t3.micro
+      IamInstanceProfile: !Ref AttackerProfile
+      Tags:
+        - Key: Name
+          Value: aidev-aiops-attacker
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          cat > /usr/local/bin/brute-force <<'SH'
+          #!/bin/bash
+          # Usage: brute-force <target-ip> <minutes>
+          # Each attempt is a failed SSH login, logged on the target in /var/log/auth.log.
+          target=$1; minutes=$2
+          users=(admin root test oracle postgres git user deploy ftp guest)
+          end=$((SECONDS + minutes * 60)); tries=0; blocked=0
+          while [ $SECONDS -lt $end ]; do
+            for i in $(seq 1 10); do
+              user=${!users[RANDOM % ${!#users[@]}]}
+              timeout 6 ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                -o ConnectTimeout=4 "$user@$target" exit >/dev/null 2>&1 &
+            done
+            wait
+            tries=$((tries + 10))
+            if ! timeout 5 bash -c "</dev/tcp/$target/22" 2>/dev/null; then blocked=$((blocked + 1)); fi
+            echo "$(date -u +%H:%M:%S) attempts=$tries port22_unreachable_checks=$blocked"
+          done
+          SH
+          chmod +x /usr/local/bin/brute-force
+          nohup /usr/local/bin/brute-force ${TargetIp} ${DurationMinutes} > /var/log/brute-force.log 2>&1 &
+
+Outputs:
+  AttackerInstanceId:
+    Value: !Ref Attacker
+  AttackerPublicIp:
+    Description: The address the AIOps agent should find in the SSH login log
+    Value: !GetAtt Attacker.PublicIp

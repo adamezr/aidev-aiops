@@ -1,0 +1,135 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AIDev-AIOps agent. When the web server's disk usage alarm fires, EventBridge starts a Lambda
+  that investigates with read-only access, asks Claude on Amazon Bedrock for the root cause and
+  a fix, and opens a GitHub pull request for a person to review.
+
+Parameters:
+  ModelId:
+    Description: Bedrock model or inference profile used by the agent
+    Type: String
+    Default: us.anthropic.claude-haiku-4-5-20251001-v1:0
+  GitHubRepo:
+    Description: Repository the agent opens pull requests against (owner/name)
+    Type: String
+    Default: adamezr/aidev-aiops
+  GitHubToken:
+    Description: GitHub token with permission to create branches and pull requests
+    Type: String
+    NoEcho: true
+  AdminCidr:
+    Description: The only address the fix should allow to reach SSH, e.g. 203.0.113.5/32
+    Type: String
+  LampStackName:
+    Description: Stack name of the web server the agent watches
+    Type: String
+    Default: aidev-lamp
+  NotifyTopicArn:
+    Description: Optional SNS topic that gets an email when a fix is proposed
+    Type: String
+    Default: ""
+
+Conditions:
+  HasTopic: !Not [!Equals [!Ref NotifyTopicArn, ""]]
+
+Resources:
+  GitHubTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: GitHub token used by the AIOps agent to open pull requests
+      SecretString: !Ref GitHubToken
+
+  AgentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: InvestigateReadOnly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudwatch:GetMetricStatistics
+                  - logs:StartQuery
+                  - logs:GetQueryResults
+                  - logs:DescribeLogGroups
+                  - ec2:DescribeInstances
+                  - ec2:DescribeSecurityGroups
+                Resource: "*"
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: "*"
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref GitHubTokenSecret
+              - !If
+                - HasTopic
+                - Effect: Allow
+                  Action: sns:Publish
+                  Resource: !Ref NotifyTopicArn
+                - !Ref AWS::NoValue
+
+  AgentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: AIOps agent that investigates disk alarms and proposes fixes as pull requests
+      Runtime: python3.12
+      Handler: agent.handler
+      Code: src/
+      Role: !GetAtt AgentRole.Arn
+      Timeout: 300
+      MemorySize: 256
+      Environment:
+        Variables:
+          MODEL_ID: !Ref ModelId
+          GITHUB_REPO: !Ref GitHubRepo
+          GITHUB_TOKEN_SECRET: !Ref GitHubTokenSecret
+          ADMIN_CIDR: !Ref AdminCidr
+          AUTH_LOG_GROUP: !Sub "/${LampStackName}/auth"
+          NOTIFY_TOPIC_ARN: !Ref NotifyTopicArn
+
+  # One run per alarm: a retry after a failure could open a duplicate pull request.
+  AgentInvokeConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref AgentFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+
+  AlarmRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Starts the AIOps agent when the web server disk alarm goes into ALARM
+      EventPattern:
+        source: [aws.cloudwatch]
+        detail-type: [CloudWatch Alarm State Change]
+        detail:
+          alarmName: [!Sub "${LampStackName}-disk-usage"]
+          state:
+            value: [ALARM]
+      Targets:
+        - Id: AIOpsAgent
+          Arn: !GetAtt AgentFunction.Arn
+
+  AlarmRulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AgentFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt AlarmRule.Arn
+
+Outputs:
+  AgentFunctionName:
+    Value: !Ref AgentFunction
+  AgentLogGroup:
+    Description: Where to watch the agent think
+    Value: !Sub "/aws/lambda/${AgentFunction}"

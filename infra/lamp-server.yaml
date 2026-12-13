@@ -1,6 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  AIDev-AIOps demo LAMP server. One Ubuntu EC2 instance running Apache, PHP and MariaDB.
+  AIDev-AIOps demo LAMP server. One Ubuntu EC2 instance running Apache, PHP and MariaDB,
+  monitored by the CloudWatch agent with a disk usage alarm.
   This template contains two deliberate risks for the demo: SSH is open to the internet
   and log rotation is disabled. The AI review is expected to flag both.
 
@@ -16,6 +17,10 @@ Parameters:
     Description: Latest Ubuntu 24.04 AMI, looked up from the public SSM parameter
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+  DiskAlarmThreshold:
+    Description: Disk usage percent on / that raises the alarm and starts the AIOps agent
+    Type: Number
+    Default: 70
 
 Resources:
   Vpc:
@@ -85,6 +90,32 @@ Resources:
           ToPort: 22
           CidrIp: 0.0.0.0/0
 
+  # Lets the CloudWatch agent send metrics and logs, and lets the admin connect
+  # through Systems Manager Session Manager without SSH.
+  WebServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  WebServerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref WebServerRole]
+
+  AuthLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/${AWS::StackName}/auth"
+      RetentionInDays: 3
+
   WebServer:
     Type: AWS::EC2::Instance
     DependsOn: DefaultRoute
@@ -93,6 +124,7 @@ Resources:
       InstanceType: !Ref InstanceType
       KeyName: !Ref KeyName
       SubnetId: !Ref PublicSubnet
+      IamInstanceProfile: !Ref WebServerInstanceProfile
       SecurityGroupIds:
         - !Ref WebServerSecurityGroup
       BlockDeviceMappings:
@@ -105,7 +137,7 @@ Resources:
         - Key: Name
           Value: aidev-aiops-web
       UserData:
-        Fn::Base64: |
+        Fn::Base64: !Sub |
           #!/bin/bash
           set -euxo pipefail
           export DEBIAN_FRONTEND=noninteractive
@@ -131,13 +163,107 @@ Resources:
           PHP
           echo OK > /var/www/html/health
 
+          # Monitoring: the CloudWatch agent sends disk usage every 60 seconds
+          # and ships the SSH login log to CloudWatch Logs.
+          curl -sSfo /tmp/cwagent.deb https://s3.amazonaws.com/amazoncloudwatch-agent/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb
+          dpkg -i /tmp/cwagent.deb
+          cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<'JSON'
+          {
+            "agent": { "metrics_collection_interval": 60, "run_as_user": "root" },
+            "metrics": {
+              "namespace": "AIDevAIOps",
+              "append_dimensions": { "InstanceId": "${!aws:InstanceId}" },
+              "aggregation_dimensions": [["InstanceId", "path"]],
+              "metrics_collected": {
+                "disk": { "measurement": ["used_percent"], "resources": ["/"], "drop_device": true }
+              }
+            },
+            "logs": {
+              "logs_collected": {
+                "files": {
+                  "collect_list": [
+                    { "file_path": "/var/log/auth.log", "log_group_name": "${AuthLogGroup}", "log_stream_name": "{instance_id}" }
+                  ]
+                }
+              }
+            }
+          }
+          JSON
+          /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s \
+            -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+
+          # DEMO TOOLING (not part of the site): replays a long brute-force attack in a few
+          # minutes by writing realistic failed SSH login lines, so the disk fills during a
+          # live demo. Run with: sudo timelapse-attack 75
+          cat > /usr/local/bin/timelapse-attack <<'PY'
+          #!/usr/bin/env python3
+          import os, random, socket, sys, time
+          target = float(sys.argv[1]) if len(sys.argv) > 1 else 75
+          host = socket.gethostname()
+          users = ["admin", "root", "test", "oracle", "postgres", "git", "user", "deploy", "ftp", "guest"]
+          ips = ["%d.%d.%d.%d" % (random.choice([45, 61, 80, 91, 103, 112, 185, 193, 212, 218]),
+                 random.randint(1, 254), random.randint(1, 254), random.randint(1, 254)) for _ in range(300)]
+          def used():
+              s = os.statvfs("/")
+              return 100 * (1 - s.f_bavail / s.f_blocks)
+          with open("/var/log/auth.log", "a") as log:
+              while used() < target:
+                  stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000000+00:00", time.gmtime())
+                  lines = []
+                  for _ in range(20000):
+                      user, ip = random.choice(users), random.choice(ips)
+                      pid, port = random.randint(2000, 60000), random.randint(30000, 65000)
+                      lines.append(f"{stamp} {host} sshd[{pid}]: Failed password for invalid user {user} from {ip} port {port} ssh2\n")
+                  log.write("".join(lines))
+                  log.flush()
+                  print(f"disk used: {used():.1f}%", flush=True)
+                  time.sleep(0.2)
+          PY
+          chmod +x /usr/local/bin/timelapse-attack
+
+  # A fixed public IP, so the address stays the same when a fix restarts the instance.
+  WebServerEip:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref WebServer
+
+  DiskUsageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-disk-usage"
+      AlarmDescription: Root disk usage on the web server is high. Starts the AIOps agent.
+      Namespace: AIDevAIOps
+      MetricName: disk_used_percent
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref WebServer
+        - Name: path
+          Value: /
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: !Ref DiskAlarmThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
 Outputs:
   WebsiteUrl:
     Description: Demo site address
-    Value: !Sub "http://${WebServer.PublicDnsName}/"
+    Value: !Sub "http://${WebServerEip}/"
+  PublicIp:
+    Description: Web server public IP (the attack target)
+    Value: !Ref WebServerEip
   InstanceId:
     Description: Web server instance ID
     Value: !Ref WebServer
   SecurityGroupId:
     Description: Web server security group
     Value: !Ref WebServerSecurityGroup
+  AuthLogGroupName:
+    Description: CloudWatch Logs group with the SSH login log
+    Value: !Ref AuthLogGroup
+  DiskAlarmName:
+    Description: Disk usage alarm that starts the AIOps agent
+    Value: !Ref DiskUsageAlarm

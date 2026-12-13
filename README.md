@@ -19,10 +19,10 @@ Human approves PR <- AIOps agent (Lambda + Bedrock) <- Alarm <- Run and monitor
 
 | Phase | Status |
 | --- | --- |
-| 1. Base site and AI review | In progress |
-| 2. Monitoring and attack simulation | Not started |
-| 3. AIOps agent | Not started |
-| 4. Demo recording | Not started |
+| 1. Base site and AI review | Done |
+| 2. Monitoring and attack simulation | In progress |
+| 3. AIOps agent | In progress |
+| 4. Live demo | Not started |
 
 ## Repository layout
 
@@ -32,6 +32,10 @@ Human approves PR <- AIOps agent (Lambda + Bedrock) <- Alarm <- Run and monitor
 | `pipeline/pipeline.yaml` | The delivery pipeline, deployed once by hand |
 | `ai-review/review.py` | Sends the template to Claude on Amazon Bedrock and emails the review |
 | `ai-review/buildspec.yml` | Runs the review in CodeBuild |
+| `aiops/aiops-agent.yaml` | The AIOps agent: EventBridge rule on the disk alarm, and the Lambda it starts |
+| `aiops/src/agent.py` | Collects evidence, asks Claude for the root cause and a fix, opens a pull request |
+| `aiops/deploy.sh` | Deploys the AIOps agent stack |
+| `attack/attacker.yaml` | A second instance that makes failed SSH logins against the demo server |
 
 ## Deploy the pipeline
 
