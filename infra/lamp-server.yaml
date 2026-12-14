@@ -2,7 +2,8 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   AIDev-AIOps demo LAMP server. One Ubuntu EC2 instance running Apache, PHP and MariaDB,
   monitored by the CloudWatch agent with a disk usage alarm.
-  This template contains one deliberate risk for the demo: log rotation is disabled. The AI review is expected to flag this.
+  This template contains two deliberate risks for the demo: SSH is open to the internet
+  and log rotation is disabled. The AI review is expected to flag both.
 
 Parameters:
   KeyName:
@@ -19,7 +20,7 @@ Parameters:
   DiskAlarmThreshold:
     Description: Disk usage percent on / that raises the alarm and starts the AIOps agent
     Type: Number
-    Default: 60
+    Default: 70
 
 Resources:
   Vpc:
@@ -82,11 +83,12 @@ Resources:
           FromPort: 80
           ToPort: 80
           CidrIp: 0.0.0.0/0
-        - Description: SSH from restricted IP
+        # DEMO RISK 1: SSH is open to the whole internet.
+        - Description: SSH from anywhere
           IpProtocol: tcp
           FromPort: 22
           ToPort: 22
-          CidrIp: 174.20.1.197/32
+          CidrIp: 0.0.0.0/0
 
   # Lets the CloudWatch agent send metrics and logs, and lets the admin connect
   # through Systems Manager Session Manager without SSH.
@@ -142,6 +144,10 @@ Resources:
           apt-get update -y
           apt-get install -y apache2 php libapache2-mod-php php-mysql mariadb-server
           systemctl enable --now apache2 mariadb
+
+          # DEMO RISK 2: log rotation is turned off, so logs grow until the disk is full.
+          rm -f /etc/logrotate.d/rsyslog /etc/logrotate.d/apache2
+          systemctl disable --now logrotate.timer || true
 
           rm -f /var/www/html/index.html
           cat > /var/www/html/index.php <<'PHP'
