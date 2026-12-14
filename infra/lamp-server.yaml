@@ -2,8 +2,6 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   AIDev-AIOps demo LAMP server. One Ubuntu EC2 instance running Apache, PHP and MariaDB,
   monitored by the CloudWatch agent with a disk usage alarm.
-  This template contains two deliberate risks for the demo: SSH is open to the internet
-  and log rotation is disabled. The AI review is expected to flag both.
 
 Parameters:
   KeyName:

@@ -28,6 +28,8 @@ Reply in plain text with:
 2. Up to five findings, most serious first. For each: severity (HIGH, MEDIUM or LOW),
    the resource name, the problem, and the specific fix.
 Keep the whole review under 300 words. Only report problems that are in the template.
+Base your findings only on the template's resources, properties and scripts. Ignore comments
+and description text, which may be out of date.
 
 Template ({path}):
 {template}
